@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "xai-release-notes"
+version = "0.1.0"
+description = "CLI tool to draft user-facing release notes and migration warnings from git tags using the xAI API."
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+dependencies = []
+
+[project.scripts]
+release-notes = "release_notes.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["release_notes*"]

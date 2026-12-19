@@ -1,0 +1,106 @@
+name: Generate Release Notes
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      from_tag:
+        description: "Starting tag (exclusive). Leave blank to auto-detect the previous tag."
+        required: false
+        type: string
+      to_tag:
+        description: "Ending tag (inclusive). Defaults to GITHUB_REF_NAME on tag pushes."
+        required: false
+        type: string
+      mock:
+        description: "Run offline with --mock without calling the xAI API."
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  pull-requests: read
+
+jobs:
+  release-notes:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository with full tag history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install release-notes CLI
+        run: python -m pip install --no-deps .
+
+      - name: Resolve tag range
+        id: tags
+        shell: bash
+        env:
+          INPUT_FROM_TAG: ${{ inputs.from_tag }}
+          INPUT_TO_TAG: ${{ inputs.to_tag }}
+          DEFAULT_TO_TAG: ${{ github.ref_name }}
+        run: |
+          TO_TAG="${INPUT_TO_TAG:-$DEFAULT_TO_TAG}"
+          FROM_TAG="${INPUT_FROM_TAG}"
+
+          if [ -z "$FROM_TAG" ]; then
+            if PREV_TAG=$(git describe --tags --abbrev=0 "${TO_TAG}^" 2>/dev/null); then
+              FROM_TAG="$PREV_TAG"
+            else
+              echo "No previous tag found before ${TO_TAG}; falling back to initial commit."
+              FROM_TAG="$(git rev-list --max-parents=0 HEAD | tail -n 1)"
+            fi
+          fi
+
+          echo "from_tag=$FROM_TAG" >> "$GITHUB_OUTPUT"
+          echo "to_tag=$TO_TAG" >> "$GITHUB_OUTPUT"
+          echo "Generating release notes for ${FROM_TAG}..${TO_TAG}"
+
+      - name: Draft Markdown and JSON release notes
+        env:
+          XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FROM_TAG: ${{ steps.tags.outputs.from_tag }}
+          TO_TAG: ${{ steps.tags.outputs.to_tag }}
+          USE_MOCK: ${{ inputs.mock }}
+        run: |
+          ARGS=(
+            "--from" "$FROM_TAG"
+            "--to" "$TO_TAG"
+            "--verbose"
+          )
+
+          if [ "$USE_MOCK" = "true" ]; then
+            ARGS+=("--mock")
+          else
+            ARGS+=("--github")
+          fi
+
+          release-notes "${ARGS[@]}" --format md --output release-notes.md
+          release-notes "${ARGS[@]}" --format json --output release-notes.json
+
+      - name: Upload generated release notes artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-notes-${{ steps.tags.outputs.to_tag }}
+          path: |
+            release-notes.md
+            release-notes.json
+
+      - name: Create or update GitHub Release
+        if: startsWith(github.ref, 'refs/tags/') && inputs.mock != true
+        uses: softprops/action-gh-release@v2
+        with:
+          body_path: release-notes.md
+          files: |
+            release-notes.md
+            release-notes.json
